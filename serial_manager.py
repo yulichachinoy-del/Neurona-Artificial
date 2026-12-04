@@ -15,7 +15,9 @@ class SerialManager:
         self.on_status_change = on_status_change
         self.ser = None
         self.conectado = False
+        self.ultimo_error_parametros = ""
         self._running = False
+        self._lock = threading.Lock()
 
     def listar_puertos(self) -> list[str]:
         if not HAS_SERIAL:
@@ -30,26 +32,27 @@ class SerialManager:
         if not puerto:
             self.on_status_change(False, "Selecciona un puerto")
             return False
+
         try:
-            self.ser = serial.Serial(
+            ser = serial.Serial(
                 port=puerto,
                 baudrate=baudrate,
                 timeout=0.2,
                 dsrdtr=False,
                 rtscts=False,
             )
-            self.ser.dtr = False
-            self.ser.rts = False
+            ser.dtr = False
+            ser.rts = False
             time.sleep(0.2)
-            self.ser.reset_input_buffer()
+            ser.reset_input_buffer()
 
+            self.ser = ser
             self.conectado = True
             self._running = True
             threading.Thread(target=self._leer_loop, daemon=True).start()
             self.on_status_change(True, f"Conectado ({puerto})")
             return True
         except Exception as e:
-            print(f"[SERIAL ERROR] No se pudo conectar a {puerto}: {e}")
             self.conectado = False
             self.on_status_change(False, f"Error: {e}")
             return False
@@ -57,63 +60,65 @@ class SerialManager:
     def desconectar(self):
         self._running = False
         self.conectado = False
-        if self.ser and self.ser.is_open:
-            try:
-                self.ser.close()
-            except Exception:
-                pass
-        self.ser = None
+        with self._lock:
+            if self.ser and self.ser.is_open:
+                try:
+                    self.ser.close()
+                except Exception:
+                    pass
+            self.ser = None
         self.on_status_change(False, "Desconectado")
 
-    def enviar_recalibrar(self) -> bool:
-        if self.conectado and self.ser and self.ser.is_open:
+    def _enviar_comando(self, texto: str) -> bool:
+        with self._lock:
+            if not (self.conectado and self.ser and self.ser.is_open):
+                return False
             try:
-                self.ser.write(b"RECALIBRAR\n")
+                self.ser.write(f"{texto}\n".encode("utf-8"))
                 self.ser.flush()
                 return True
             except Exception as e:
-                print(f"[SERIAL ERROR] Al enviar recalibración: {e}")
+                self.ultimo_error_parametros = str(e)
                 return False
-        return False
+
+    def enviar_recalibrar(self) -> bool:
+        return self._enviar_comando("RECALIBRAR")
+
+    def enviar_parametros(self, parametros: dict) -> bool:
+        self.ultimo_error_parametros = ""
+        cmd = (
+            f"PARAMS:{parametros['peso_luz']},{parametros['peso_sonido']},"
+            f"{parametros['sesgo']},{parametros['muestras_on']},{parametros['muestras_off']}"
+        )
+        return self._enviar_comando(cmd)
+
+    def enviar_parametros_y_recalibrar(self, parametros: dict) -> bool:
+        return self.enviar_parametros(parametros) and self.enviar_recalibrar()
 
     def _leer_loop(self):
         while self._running and self.ser and self.ser.is_open:
             try:
                 if self.ser.in_waiting > 256:
                     self.ser.reset_input_buffer()
-
                 linea = self.ser.readline().decode("utf-8", errors="ignore").strip()
-                if not linea:
-                    continue
-
                 datos = self._parsear_linea(linea)
                 if datos:
                     self.on_data_received(*datos)
-            except Exception as e:
-                print(f"[SERIAL LOOP ERROR] {e}")
+            except Exception:
                 self.desconectar()
                 break
 
-    def _parsear_linea(self, linea: str):
-        linea = linea.strip()
-        # Ignora mensajes de arranque, logs o depuración ("LDR crudo:...")
+    @staticmethod
+    def _parsear_linea(linea: str):
         if not linea.startswith("DATA:"):
             return None
-
         try:
-            payload = linea[5:]  # Quita el prefijo "DATA:"
-            partes = payload.split(",")
-            if len(partes) >= 4:
-                x1 = float(partes[0])
-                x2 = float(partes[1])
-                z = float(partes[2])
-                alerta = bool(int(partes[3]))
-                return (
-                    max(0.0, min(1.0, x1)),
-                    max(0.0, min(1.0, x2)),
-                    z,
-                    alerta,
-                )
+            x1, x2, z, alerta = linea[5:].split(",")[:4]
+            return (
+                max(0.0, min(1.0, float(x1))),
+                max(0.0, min(1.0, float(x2))),
+                float(z),
+                bool(int(alerta)),
+            )
         except ValueError:
             return None
-        return None

@@ -1,6 +1,6 @@
 # Neurona Artificial — ESP32
 
-Firmware en MicroPython que lee un sensor de luz y un micrófono, evalúa sus señales con una neurona artificial y controla indicadores, una alarma y una pantalla LCD. La versión actual funciona localmente: no requiere conexión Wi-Fi ni comunicación MQTT.
+Firmware en MicroPython que lee un sensor de luz y un micrófono, evalúa sus señales con una neurona artificial y controla indicadores, una alarma y una pantalla LCD. Puede funcionar localmente o enviar telemetría por MQTT a la aplicación de escritorio.
 
 ## Hardware
 
@@ -31,6 +31,8 @@ Los pines y parámetros de filtrado, calibración, alarma y neurona se pueden ca
 - `neuron.py`: combinación ponderada de las entradas y decisión de alerta con histéresis.
 - `actuators.py`: LEDs, buzzers y actualización periódica de la LCD.
 - `Lcd.py`: controlador de pantalla LCD por I2C.
+- `mqtt_esp32.py`: conexión Wi-Fi, publicación MQTT de sensores y recepción de comandos.
+- `ui/dashboard.py` y `ui/mqtt_manager.py`: aplicación de escritorio y cliente MQTT.
 
 ## Funcionamiento
 
@@ -50,3 +52,9 @@ La lectura del LDR se promedia y suaviza. Su rango se adapta durante la ejecuci�
 4. Ejecuta `main.py` (o configúralo como archivo de inicio, según tu flujo de trabajo).
 
 El sistema también puede operar sin LCD: el programa informa por consola si no detecta un dispositivo I2C. La salida de depuración de luz se controla con `DEPURAR` en `config.py`.
+
+## Telemetría MQTT
+
+Configura `WIFI_SSID`, `WIFI_PASS`, `MQTT_BROKER`, `MQTT_PORT` y `MQTT_PREFIJO` en `config.py`. En el dashboard, selecciona el modo MQTT, usa el mismo broker y prefijo, y pulsa **Conectar**. La ESP32 publica en `<prefijo>/datos` un JSON con `x1`, `x2`, `z` y `alerta`, y escucha comandos en `<prefijo>/cmd`. El estado se publica en `<prefijo>/estado`.
+
+El indicador del dashboard distingue una conexión al broker de la recepción efectiva de la primera muestra. Si la ESP32 parece conectada pero no llegan datos, revisa la consola serie por errores MQTT y confirma que broker, puerto y prefijo coincidan en ambos extremos.

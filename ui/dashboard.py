@@ -1,29 +1,60 @@
-import os
-import sys
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
 import math
 import re
+import sys
 import threading
 import time
-import flet as ft
-
-from neuron import Neurona
-import config
-from serial_manager import SerialManager
-from ui.theme import Theme
-from ui.sidebar import Sidebar
-from ui.view_welcome import WelcomeView
-from ui.kpis import KPISection
-from ui.controls_hw import ControlsAndHardwareSection
-from ui.chart import TrendChartSection
-from ui.view_history import HistoryView
 from pathlib import Path
 
+ROOT_DIR = Path(__file__).resolve().parent.parent
+if str(ROOT_DIR) not in sys.path:
+    sys.path.insert(0, str(ROOT_DIR))
+
+import flet as ft
+import config
+from neuron import Neurona
+from serial_manager import SerialManager
+from mqtt_manager import MqttManager
+from ui.chart import TrendChartSection
+from ui.controls_hw import ControlsAndHardwareSection
+from ui.kpis import KPISection
+from ui.sidebar import Sidebar
+from ui.theme import Theme
+from ui.view_history import HistoryView
+from ui.view_welcome import WelcomeView
+
+
+MAPA_CONFIG = {
+    "peso_luz": "PESO_LUZ",
+    "peso_sonido": "PESO_SONIDO",
+    "sesgo": "SESGO",
+    "muestras_on": "MUESTRAS_ON",
+    "muestras_off": "MUESTRAS_OFF",
+}
+
+
+def leer_parametros_config() -> dict:
+    return {clave: getattr(config, attr) for clave, attr in MAPA_CONFIG.items()}
+
+
+def guardar_parametros_config(parametros: dict):
+    ruta = ROOT_DIR / "config.py"
+    contenido = ruta.read_text(encoding="utf-8")
+    for clave, attr in MAPA_CONFIG.items():
+        contenido, cambios = re.subn(rf"(?m)^{attr}\s*=.*$", f"{attr} = {parametros[clave]}", contenido, count=1)
+        if cambios != 1:
+            raise ValueError(f"No se encontró {attr} en config.py")
+    temporal = ruta.with_suffix(".py.tmp")
+    temporal.write_text(contenido, encoding="utf-8")
+    temporal.replace(ruta)
+    for clave, attr in MAPA_CONFIG.items():
+        setattr(config, attr, parametros[clave])
+
+
 def main(page: ft.Page):
-    RUTA_ICONO = Path(__file__).parent / "assets" / "icono.ico"
-    if RUTA_ICONO.exists():
-        page.window.icon = str(RUTA_ICONO)
+    icono = Path(__file__).parent / "assets" / "icono.ico"
+    if icono.exists():
+        page.window.icon = str(icono)
+
     page.title = "Neurona Artificial — ESP32"
     page.bgcolor = Theme.FONDO
     page.theme_mode = ft.ThemeMode.DARK
@@ -34,32 +65,45 @@ def main(page: ft.Page):
     page.window.maximized = True
     page.padding = 10
 
-    neurona = Neurona()
-    # Estado separado para En Vivo vs Simulador
+    neurona_vivo = Neurona()
+    neurona_sim = Neurona()
+    lock_ui = threading.Lock()
     estado = {
         "vista_actual": "inicio",
+        "modo_conexion": "usb",
         "x1": 0.30,
         "x2": 0.25,
-        "z": -3.25,
         "alerta": False,
         "auto_sim": False,
         "sim_x1": 0.30,
         "sim_x2": 0.25,
-        "sim_alerta": False,
-        "ultimo_cambio_alerta": 0.0,
     }
-    lock_ui = threading.Lock()
 
-    # --- Vistas y Módulos ---
+    # --- Componentes UI ---
     kpis = KPISection()
-    controles_hw = ControlsAndHardwareSection(
-        on_valores_cambiados=lambda x1, x2: actualizar_simulacion(x1, x2) if not estado["auto_sim"] else None,
-        on_toggle_auto=lambda e: toggle_auto_sim(e)
-    )
-    grafica = TrendChartSection(max_puntos=20)
+    grafica = TrendChartSection(max_puntos=30)
     vista_historial = HistoryView()
+    controles_hw = ControlsAndHardwareSection(
+        on_valores_cambiados=lambda x1, x2: None if estado["auto_sim"] else actualizar_simulacion(x1, x2),
+        on_toggle_auto=lambda e: toggle_auto_sim(e),
+    )
 
-    async def _refrescar_pagina_async():
+    badge_icono = ft.Icon(ft.Icons.USB, size=16, color=Theme.AZUL)
+    badge_texto = ft.Text("Modo Local / En Espera", size=11, color=Theme.TEXTO, weight=ft.FontWeight.BOLD)
+    badge_fuente = ft.Container(
+        content=ft.Row([badge_icono, badge_texto], spacing=6),
+        bgcolor=Theme.PANEL,
+        padding=ft.Padding(12, 6, 12, 6),
+        border_radius=20,
+        border=ft.Border.all(1, Theme.BORDE),
+    )
+
+    def _actualizar_badge(texto: str, color: str, icono=ft.Icons.USB):
+        badge_texto.value = texto
+        badge_icono.color = color
+        badge_icono.name = icono
+
+    async def _refrescar_async():
         try:
             page.update()
         except Exception:
@@ -67,48 +111,28 @@ def main(page: ft.Page):
 
     def _refrescar_seguro():
         try:
-            page.run_task(_refrescar_pagina_async)
+            page.run_task(_refrescar_async)
         except Exception:
-            try:
-                page.update()
-            except Exception:
-                pass
+            pass
 
-    def _aplicar_histeresis(z: float, alerta_actual: bool, alerta_modelo: bool) -> bool:
-        """Evita saltos/rebote de alerta cuando z oscila cerca del umbral 0.0."""
-        ahora = time.time()
-        if ahora - estado["ultimo_cambio_alerta"] < 0.8:
-            return alerta_actual
-
-        if not alerta_actual and (z > 0.35 or (alerta_modelo and z > 0.15)):
-            estado["ultimo_cambio_alerta"] = ahora
-            return True
-        elif alerta_actual and (z < -0.35 or (not alerta_modelo and z < -0.15)):
-            estado["ultimo_cambio_alerta"] = ahora
-            return False
-        return alerta_actual
-
-    # --- 1. ACTUALIZACIÓN EXCLUSIVA PARA MONITOREO EN VIVO (ESP32) ---
+    # --- Actualización En Vivo y Simulador ---
     def actualizar_en_vivo(x1: float, x2: float, z_externo=None, alerta_externa=None, refrescar_ui: bool = True):
         with lock_ui:
             estado["x1"], estado["x2"] = x1, x2
             alerta_previa = estado["alerta"]
 
             if z_externo is not None and alerta_externa is not None:
-                # Respeta el cálculo y estado exacto que envía el ESP32
                 z, alerta = z_externo, alerta_externa
             else:
-                z, alerta_raw = neurona.calcular(x1, x2)
-                alerta = _aplicar_histeresis(z, alerta_previa, alerta_raw)
+                z, alerta = neurona_vivo.calcular(x1, x2)
 
-            estado["z"], estado["alerta"] = z, alerta
-
+            estado["alerta"] = alerta
             if alerta != alerta_previa:
                 vista_historial.registrar_evento(alerta, x1, x2, z)
 
             z_norm = max(0.0, min(100.0, (z + 6.0) * 10.0))
-            kpis.actualizar(x1, x2, z, z_norm, alerta, neurona.contador_on, neurona.contador_off)
-            grafica.agregar_punto(x1 * 100.0, x2 * 100.0, z_norm)
+            kpis.actualizar(x1, x2, z, z_norm, alerta, neurona_vivo.contador_on, neurona_vivo.contador_off)
+            grafica.agregar_punto(x1, x2, z)
 
             if estado["vista_actual"] != "simulador":
                 controles_hw.actualizar_hardware(x1, x2, z, alerta)
@@ -116,117 +140,110 @@ def main(page: ft.Page):
         if refrescar_ui and estado["vista_actual"] == "monitoreo":
             _refrescar_seguro()
 
-    # --- 2. ACTUALIZACIÓN EXCLUSIVA PARA EL SIMULADOR (AISLADA DEL ESP32) ---
     def actualizar_simulacion(x1: float, x2: float, refrescar_ui: bool = True):
         with lock_ui:
             estado["sim_x1"], estado["sim_x2"] = x1, x2
-            z, alerta_raw = neurona.calcular(x1, x2)
-            if estado["auto_sim"]:
-                alerta = _aplicar_histeresis(z, estado["sim_alerta"], alerta_raw)
-            else:
-                alerta = alerta_raw
-            estado["sim_alerta"] = alerta
-
+            z, alerta = neurona_sim.calcular(x1, x2)
             controles_hw.actualizar_hardware(x1, x2, z, alerta)
 
         if refrescar_ui and estado["vista_actual"] == "simulador":
             _refrescar_seguro()
 
-    # --- Gestión de Serial con el Circuito ESP32 ---
-    def on_datos_serial(x1, x2, z, alerta):
+    # --- Gestión de Conexiones (USB y MQTT) ---
+    def on_datos_remotos(origen: str, x1, x2, z, alerta):
+        if estado["modo_conexion"] != origen:
+            return
         if estado["vista_actual"] != "simulador":
             controles_hw.sincronizar_sliders(x1, x2)
         actualizar_en_vivo(x1, x2, z_externo=z, alerta_externa=alerta, refrescar_ui=True)
 
-    def on_estado_serial(conectado: bool, mensaje: str):
-        barra_lateral.actualizar_estado_serial(conectado, mensaje)
+    def on_estado_conexion(origen: str, conectado: bool, mensaje: str):
+        if estado["modo_conexion"] != origen:
+            return
+        barra_lateral.actualizar_estado_conexion(conectado, mensaje)
+        icono = ft.Icons.WIFI if origen == "mqtt" else ft.Icons.USB
         if estado["vista_actual"] == "simulador":
-            badge_fuente.content.controls[1].value = "Modo Simulación Independiente"
-            badge_fuente.content.controls[0].color = Theme.AZUL
+            _actualizar_badge("Modo Simulación Independiente", Theme.AZUL, ft.Icons.TUNE)
+        elif conectado:
+            _actualizar_badge(f"Circuito: {mensaje}", Theme.VERDE, icono)
         else:
-            badge_fuente.content.controls[1].value = f"Circuito: {mensaje}" if conectado else "Modo Local / En Espera"
-            badge_fuente.content.controls[0].color = Theme.VERDE if conectado else Theme.AZUL
+            _actualizar_badge(mensaje or "Modo Local / En Espera", Theme.AZUL, icono)
         _refrescar_seguro()
 
-    serial_mgr = SerialManager(on_data_received=on_datos_serial, on_status_change=on_estado_serial)
+    serial_mgr = SerialManager(
+        on_data_received=lambda x1, x2, z, a: on_datos_remotos("usb", x1, x2, z, a),
+        on_status_change=lambda c, m: on_estado_conexion("usb", c, m),
+    )
+    mqtt_mgr = MqttManager(
+        on_data_received=lambda x1, x2, z, a: on_datos_remotos("mqtt", x1, x2, z, a),
+        on_status_change=lambda c, m: on_estado_conexion("mqtt", c, m),
+    )
+
+    def transporte_activo():
+        return mqtt_mgr if estado["modo_conexion"] == "mqtt" else serial_mgr
+
+    def cambiar_modo_conexion(modo: str):
+        estado["modo_conexion"] = modo
+        mgr = transporte_activo()
+        msg = "Conectado" if mgr.conectado else "Desconectado"
+        on_estado_conexion(modo, mgr.conectado, msg)
 
     def toggle_conexion_serial(puerto: str):
         if serial_mgr.conectado:
             serial_mgr.desconectar()
         else:
+            if mqtt_mgr.conectado:
+                mqtt_mgr.desconectar()
             serial_mgr.conectar(puerto)
+
+    def toggle_conexion_mqtt(broker: str, prefijo: str):
+        if mqtt_mgr.conectado:
+            mqtt_mgr.desconectar()
+        else:
+            if serial_mgr.conectado:
+                serial_mgr.desconectar()
+            mqtt_mgr.conectar(broker, prefijo, getattr(config, "MQTT_PORT", 1883))
 
     def refrescar_puertos(e=None):
         barra_lateral.actualizar_puertos(serial_mgr.listar_puertos())
         page.update()
 
     def on_recalibrar_circuito(e):
-        parametros = estado.get("parametros_activacion", {
-            "peso_luz": config.PESO_LUZ,
-            "peso_sonido": config.PESO_SONIDO,
-            "sesgo": config.SESGO,
-            "muestras_on": config.MUESTRAS_ON,
-            "muestras_off": config.MUESTRAS_OFF,
-        })
-        enviado = serial_mgr.enviar_parametros_y_recalibrar(parametros)
-        if enviado:
-            detalle = serial_mgr.ultimo_error_parametros
-            msg = ("Parámetros activos, pero no guardados en la ESP32: " + detalle + " Recalibración iniciada.") if detalle else "Parámetros confirmados por la ESP32 y recalibración iniciada."
-        elif serial_mgr.conectado:
-            detalle = serial_mgr.ultimo_error_parametros
-            msg = ("Error: la ESP32 rechazó los parámetros: " + detalle) if detalle else "Error: la ESP32 no respondió. Carga el main.py actualizado en la placa."
+        mgr = transporte_activo()
+        if not mgr.conectado:
+            msg = "Conecta el ESP32 por USB o MQTT para recalibrar."
+        elif mgr.enviar_parametros_y_recalibrar(leer_parametros_config()):
+            msg = "Parámetros enviados y recalibración iniciada."
         else:
-            msg = "Conecta el ESP32 por USB para recalibrar el circuito."
+            detalle = mgr.ultimo_error_parametros
+            msg = f"Error al recalibrar: {detalle}" if detalle else "Error: no se pudo enviar el comando."
         page.overlay.append(ft.SnackBar(content=ft.Text(msg, color=Theme.TEXTO), bgcolor=Theme.PANEL_SEC, open=True))
         page.update()
+
+    def aplicar_parametros_activacion(parametros: dict) -> str:
+        guardar_parametros_config(parametros)
+        grafica.actualizar_parametros()
+        neurona_vivo.reiniciar()
+        neurona_sim.reiniciar()
+        actualizar_simulacion(estado["sim_x1"], estado["sim_x2"], refrescar_ui=False)
+
+        mgr = transporte_activo()
+        if not mgr.conectado:
+            actualizar_en_vivo(estado["x1"], estado["x2"], refrescar_ui=False)
+            page.update()
+            return "Guardados localmente. Conecta por USB o MQTT para sincronizar."
+
+        ok = mgr.enviar_parametros(parametros)
+        page.update()
+        if ok:
+            return "Guardados y enviados al ESP32."
+        detalle = mgr.ultimo_error_parametros
+        return f"Error al enviar: {detalle}" if detalle else "Error: no se pudieron enviar al ESP32."
 
     def toggle_auto_sim(e):
         estado["auto_sim"] = e.control.value
         controles_hw.set_modo_auto(estado["auto_sim"])
         page.update()
-
-    def aplicar_parametros_activacion(parametros):
-        ruta_config = Path(__file__).resolve().parent.parent / "config.py"
-        contenido = ruta_config.read_text(encoding="utf-8")
-        asignaciones = {
-            "PESO_LUZ": parametros["peso_luz"],
-            "PESO_SONIDO": parametros["peso_sonido"],
-            "SESGO": parametros["sesgo"],
-            "MUESTRAS_ON": parametros["muestras_on"],
-            "MUESTRAS_OFF": parametros["muestras_off"],
-        }
-        for nombre, valor in asignaciones.items():
-            contenido, cambios = re.subn(
-                rf"(?m)^{nombre}\s*=.*$", f"{nombre} = {valor}", contenido, count=1
-            )
-            if cambios != 1:
-                raise ValueError(f"No se encontró {nombre} en config.py")
-        ruta_temporal = ruta_config.with_suffix(".py.tmp")
-        ruta_temporal.write_text(contenido, encoding="utf-8")
-        ruta_temporal.replace(ruta_config)
-
-        config.PESO_LUZ = parametros["peso_luz"]
-        config.PESO_SONIDO = parametros["peso_sonido"]
-        config.SESGO = parametros["sesgo"]
-        config.MUESTRAS_ON = parametros["muestras_on"]
-        config.MUESTRAS_OFF = parametros["muestras_off"]
-        estado["parametros_activacion"] = dict(parametros)
-        neurona.reiniciar()
-        estado["ultimo_cambio_alerta"] = 0.0
-        actualizar_simulacion(estado["sim_x1"], estado["sim_x2"], refrescar_ui=False)
-        if estado["vista_actual"] == "monitoreo" and not serial_mgr.conectado:
-            actualizar_en_vivo(estado["x1"], estado["x2"], refrescar_ui=False)
-        enviado_esp32 = serial_mgr.enviar_parametros(parametros) if serial_mgr.conectado else False
-        page.update()
-        if enviado_esp32:
-            if serial_mgr.ultimo_error_parametros:
-                return "Aviso: aplicados en la ESP32, pero no guardados allí: " + serial_mgr.ultimo_error_parametros
-            return "Guardados y confirmados por el ESP32; z se actualizará con la siguiente lectura."
-        if serial_mgr.conectado:
-            if serial_mgr.ultimo_error_parametros:
-                return "Error: la ESP32 rechazó los parámetros: " + serial_mgr.ultimo_error_parametros
-            return "Error: la ESP32 no confirmó. Actualiza su main.py."
-        return "Guardados en este equipo. Conecta la ESP32 para sincronizarlos."
 
     def auto_sim_worker():
         t = 0.0
@@ -243,74 +260,69 @@ def main(page: ft.Page):
 
     threading.Thread(target=auto_sim_worker, daemon=True).start()
 
-    # --- Encabezado y Navegación de Vistas ---
-    badge_fuente = ft.Container(
-        content=ft.Row([ft.Icon(ft.Icons.USB, size=16, color=Theme.AZUL), ft.Text("Modo Local / En Espera", size=11, color=Theme.TEXTO, weight=ft.FontWeight.BOLD)], spacing=6),
-        bgcolor=Theme.PANEL, padding=ft.Padding(12, 6, 12, 6), border_radius=20, border=ft.Border.all(1, Theme.BORDE),
-    )
-
+    # --- Navegación y Layout ---
     encabezado = ft.Row(
         alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
         controls=[
-            ft.Column(spacing=2, controls=[
-                ft.Text("NEURONA ARTIFICIAL — ESP32", size=22, weight=ft.FontWeight.BOLD, color=Theme.TEXTO),
-                ft.Text("Monitoreo sensorial local de Luz y Sonido", size=12, color=Theme.TEXTO_SEC),
-            ]),
+            ft.Column(
+                spacing=2,
+                controls=[
+                    ft.Text("NEURONA ARTIFICIAL — ESP32", size=22, weight=ft.FontWeight.BOLD, color=Theme.TEXTO),
+                    ft.Text("Monitoreo sensorial por USB y MQTT", size=12, color=Theme.TEXTO_SEC),
+                ],
+            ),
             badge_fuente,
         ],
     )
 
-    vista_bienvenida = WelcomeView(
-        on_ir_monitoreo=lambda: barra_lateral.seleccionar("monitoreo"),
-        on_ir_simulador=lambda: barra_lateral.seleccionar("simulador"),
-        on_aplicar_parametros=aplicar_parametros_activacion,
-        parametros_iniciales={
-            "peso_luz": config.PESO_LUZ,
-            "peso_sonido": config.PESO_SONIDO,
-            "sesgo": config.SESGO,
-            "muestras_on": config.MUESTRAS_ON,
-            "muestras_off": config.MUESTRAS_OFF,
-        },
-    )
+    vista_bienvenida = WelcomeView()
+    vistas = {
+        "inicio": [vista_bienvenida],
+        "monitoreo": [encabezado, kpis, grafica],
+        "simulador": [encabezado, controles_hw],
+        "historial": [encabezado, vista_historial],
+    }
 
-    dashboard = ft.Column(expand=True, spacing=16, scroll=ft.ScrollMode.AUTO, controls=[vista_bienvenida])
+    dashboard = ft.Column(expand=True, spacing=16, scroll=ft.ScrollMode.AUTO, controls=vistas["inicio"])
 
     def cambiar_vista(vista: str):
         estado["vista_actual"] = vista
-
+        mgr = transporte_activo()
+        icono = ft.Icons.WIFI if estado["modo_conexion"] == "mqtt" else ft.Icons.USB
         if vista == "simulador":
-            badge_fuente.content.controls[1].value = "Modo Simulación Independiente"
-            badge_fuente.content.controls[0].color = Theme.AZUL
+            _actualizar_badge("Modo Simulación Independiente", Theme.AZUL, ft.Icons.TUNE)
             controles_hw.sincronizar_sliders(estado["sim_x1"], estado["sim_x2"])
             actualizar_simulacion(estado["sim_x1"], estado["sim_x2"], refrescar_ui=False)
+        elif mgr.conectado:
+            _actualizar_badge("Circuito: Conectado", Theme.VERDE, icono)
         else:
-            if serial_mgr.conectado:
-                badge_fuente.content.controls[1].value = "Circuito: Conectado"
-                badge_fuente.content.controls[0].color = Theme.VERDE
-            else:
-                badge_fuente.content.controls[1].value = "Modo Local / En Espera"
-                badge_fuente.content.controls[0].color = Theme.AZUL
+            _actualizar_badge("Modo Local / En Espera", Theme.AZUL, icono)
 
-        vistas = {
-            "inicio": [vista_bienvenida],
-            "monitoreo": [encabezado, kpis, grafica],
-            "simulador": [encabezado, controles_hw],
-            "historial": [encabezado, vista_historial],
-        }
         dashboard.controls = vistas.get(vista, vistas["inicio"])
         page.update()
 
     barra_lateral = Sidebar(
         on_navegar=cambiar_vista,
         on_conectar_serial=toggle_conexion_serial,
+        on_conectar_mqtt=toggle_conexion_mqtt,
+        on_cambiar_modo=cambiar_modo_conexion,
         on_refrescar_puertos=refrescar_puertos,
         on_recalibrar_circuito=on_recalibrar_circuito,
+        on_aplicar_parametros=aplicar_parametros_activacion,
+        parametros_iniciales=leer_parametros_config(),
     )
 
     barra_lateral.actualizar_puertos(serial_mgr.listar_puertos())
     actualizar_en_vivo(estado["x1"], estado["x2"], refrescar_ui=False)
     actualizar_simulacion(estado["sim_x1"], estado["sim_x2"], refrescar_ui=False)
-    page.add(ft.Row(expand=True, spacing=10, controls=[barra_lateral, ft.Container(expand=True, padding=10, content=dashboard)]))
+
+    page.add(
+        ft.Row(
+            expand=True,
+            spacing=10,
+            controls=[barra_lateral, ft.Container(expand=True, padding=10, content=dashboard)],
+        )
+    )
 
 
 if __name__ == "__main__":

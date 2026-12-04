@@ -7,22 +7,22 @@ PIN_MICROFONO = 35
 PIN_LDR = 34
 PIN_BOTON = 4
 
-LUZ_MUESTRAS = 32        # Lecturas que se promedian cada vez (mas = mas estable)
-LUZ_SUAVIZADO = 0.35     # Responde mas rapido; el promedio de muestras reduce el ruido
-LUZ_MARGEN = 150         # Cuanto debe subir la luz sobre el ambiente para llegar al 100% (al inicio)
-DEPURAR = True           # True = imprime las lecturas del LDR cada segundo
-MIC_MAXIMO = 350         # Ruido sobre el fondo que cuenta como 100%
-VENTANA_MIC_MS = 40      # Tiempo que se escucha el microfono en cada medida
+LUZ_MUESTRAS = 32
+LUZ_SUAVIZADO = 0.35
+LUZ_MARGEN = 150
+DEPURAR = True
+MIC_MAXIMO = 350
+VENTANA_MIC_MS = 40
 MUESTRAS_CALIBRACION = 50
 
 # ---------- SALIDAS ----------
-PIN_LED_VERDE = 18       # Brilla con el SONIDO
-PIN_LED_ROJO = 19        # Brilla con la LUZ (fijo si hay alerta)
+PIN_LED_VERDE = 18
+PIN_LED_ROJO = 19
 PIN_BUZZER_AGUDO = 23
 PIN_BUZZER_GRAVE = 25
 
-ALARMA_MS = 200          # Cada cuanto cambia el tono de la alarma
-LCD_MS = 300             # Cada cuanto se actualiza la pantalla
+ALARMA_MS = 200
+LCD_MS = 300
 
 # ---------- NEURONA ----------
 PESO_LUZ = 5.0
@@ -30,3 +30,12 @@ PESO_SONIDO = 5.0
 SESGO = -6.0
 MUESTRAS_ON = 2
 MUESTRAS_OFF = 5
+
+# ---------- WIFI & MQTT ----------
+WIFI_SSID = "Claro_08FC06"
+WIFI_PASS = "M3M8F6Q4J7R3"
+
+MQTT_HABILITADO = True
+MQTT_BROKER = "broker.hivemq.com"
+MQTT_PORT = 1883
+MQTT_PREFIJO = "neurona_esp32_01"
