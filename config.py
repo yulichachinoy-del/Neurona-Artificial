@@ -32,10 +32,10 @@ MUESTRAS_ON = 2
 MUESTRAS_OFF = 5
 
 # ---------- WIFI & MQTT ----------
-WIFI_SSID = "Claro_08FC06"
-WIFI_PASS = "M3M8F6Q4J7R3"
+WIFI_SSID = "nombre_de_red"
+WIFI_PASS = "contraseña_de_red"
 
 MQTT_HABILITADO = True
 MQTT_BROKER = "broker.hivemq.com"
 MQTT_PORT = 1883
-MQTT_PREFIJO = "neurona_esp32_01"
+MQTT_PREFIJO = "id_de_esp32"
