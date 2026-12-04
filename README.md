@@ -110,7 +110,7 @@ El dispositivo ESP32 es el encargado de medir los sensores y decidir si hay aler
 
 | Circuito encendido (estado NORMAL) | Vista general de conexiones |
 | :---: | :---: |
-| ![Circuito encendido](docs/circuito_encendido.jpg) | ![Montaje en protoboard](docs/circuito_montaje.jpg) |
+| ![Circuito encendido](docs/circuito_encendido.jpeg) | ![Montaje en protoboard](docs/circuito_montaje.jpeg) |
 
 ## 5. ¿Cómo funciona paso a paso?
 
@@ -200,7 +200,7 @@ La ventana del programa tiene un **menú a la izquierda** que siempre está disp
 │   ├── neuron.py             # La misma lógica de decisión que usa el computador
 │   ├── actuators.py          # Controla el brillo de las luces LED, la sirena y la pantalla LCD
 │   ├── Lcd.py                # Controlador para poder escribir texto en la pantalla LCD
-│   └── mqtt_esp32.py         # Conecta la ESP32 al Wi-Fi y envía/recibe los mensajes MQTT
+│   └── mqtt_esp32.py           # Conecta la ESP32 al Wi-Fi y envía/recibe los mensajes MQTT
 └── docs/                     # Manual de usuario en PDF, esquemático, capturas y fotos del circuito
 ```
 
@@ -245,7 +245,7 @@ $env:NEURONA_BROKER="broker.emqx.io"; .\.venv\Scripts\python.exe ui\dashboard.py
 | ¿Qué ocurre? | ¿Por qué pasa? | ¿Cómo solucionarlo? |
 | ----- | ----- | ----- |
 | **No aparece ningún puerto COM en USB** | Falta instalar el controlador del cable USB o el cable solo sirve para cargar | Instala el controlador de la placa (CP2102 o CH340), prueba con otro cable USB y pulsa el botón de actualizar puertos. |
-| **Sale error al intentar conectar por USB** | Otro programa (como Thonny) está usando el cable al mismo tiempo | Cierra Thonny o desconecta su consola antes de pulsar **Conectar** en la aplicación. |
+| **Sale error al intentar conectar por USB** | Otro programa (como Thonny) está usando el cable al mismo tiempo | Cierra Thonny o desconecte su consola antes de pulsar **Conectar** en la aplicación. |
 | **Dice conectado al servidor MQTT, pero no llegan datos** | El nombre del servidor o del prefijo no coincide en ambos lados, o la ESP32 no tiene Wi-Fi | Revisa que `MQTT_BROKER` y `MQTT_PREFIJO` coincidan en `config.py` y en la aplicación. Ten en cuenta que algunas redes de universidades bloquean este servicio; prueba compartiendo datos desde un celular. |
 | **La pantalla LCD prende pero no se ven letras** | El contraste está muy bajo o un cable está flojo | Gira suavemente el tornillo azul que está detrás de la pantalla LCD y revisa los cables en los pines `21` y `22`. |
 | **La alarma suena todo el tiempo o casi nunca** | Cambió la luz o el ruido normal del lugar después de encender el equipo | Presiona el botón físico de la protoboard o haz clic en **Recalibrar Circuito** en la aplicación para que vuelva a tomar las medidas base. |
